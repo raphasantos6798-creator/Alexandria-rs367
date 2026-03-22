@@ -1,0 +1,282 @@
+import { useState, useEffect, useCallback, useRef } from "react";
+
+// ═══════════════════════════════════════════════════════════
+//  CONFIG & CONSTANTS
+// ═══════════════════════════════════════════════════════════
+const STORE = "alexandria_final_v1";
+const todayStr  = () => new Date().toDateString();
+const todayISO  = () => new Date().toISOString().slice(0,10);
+const nowTime   = () => new Date().toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"});
+const nowHour   = () => new Date().getHours();
+const uid       = () => Math.random().toString(36).slice(2,9);
+const fmtBRL    = v => new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"}).format(v||0);
+const fmtShort  = v => { const a=Math.abs(v||0); return a>=1000?`R$${((v||0)/1000).toFixed(1)}k`:`R$${(v||0).toFixed(0)}`; };
+const monthOf   = d => { const x=new Date(d); return x.getMonth()===new Date().getMonth()&&x.getFullYear()===new Date().getFullYear(); };
+
+const BUSINESSES = {
+  salao:   {label:"SALÃO",   icon:"✂",  color:"#ff3399", desc:"Progressiva & serviços"},
+  motoboy: {label:"MOTOBOY", icon:"🏍", color:"#ff8c42", desc:"Entregas & corridas"},
+  delivery:{label:"DELIVERY",icon:"🌙", color:"#8b6fff", desc:"Lanches de madrugada"},
+};
+
+const CATS = {
+  insumos:    {label:"Insumos",    icon:"🧴",color:"#ff3399"},
+  combustivel:{label:"Combustível",icon:"⛽",color:"#ff8c42"},
+  embalagem:  {label:"Embalagem",  icon:"📦",color:"#8b6fff"},
+  marketing:  {label:"Marketing",  icon:"📣",color:"#5b8fff"},
+  manutencao: {label:"Manutenção", icon:"🔧",color:"#c8a84b"},
+  alimentacao:{label:"Alimentação",icon:"🍽",color:"#ff5f5f"},
+  pessoal:    {label:"Pessoal",    icon:"👤",color:"#00d4aa"},
+  outros:     {label:"Outros",     icon:"◈", color:"#555"},
+};
+
+const RITUALS = {
+  morning:{label:"MANHÃ",   icon:"◐",color:"#ff8c42",time:"06h–10h",items:[
+    {id:"wake",   label:"Acordou no horário",    xp:5, icon:"⏰",why:"Âncora circadiana. Cortisol alinha às 6-8h — base do foco diurno."},
+    {id:"bed",    label:"Arrumou a cama",         xp:10,icon:"🛏",why:"1ª vitória. Ativa senso de controle — crítico pra quem tende a procrastinar."},
+    {id:"hydrate",label:"Água ao acordar",        xp:5, icon:"💧",why:"Reidratação = clareza cognitiva 40min mais cedo."},
+    {id:"nophone",label:"30min sem celular",      xp:15,icon:"📵",why:"Evita hijack dopaminérgico matinal. Protege foco para o dia."},
+  ]},
+  focus:{label:"FOCO",icon:"◈",color:"#5b8fff",time:"Qualquer hora",items:[
+    {id:"mission1",label:"Missão Dinheiro",xp:40,icon:"💰",why:"Core mission financeira."},
+    {id:"mission2",label:"Missão Mente",   xp:30,icon:"🧠",why:"Crescimento composto. 30min/dia = 182h/ano."},
+    {id:"mission3",label:"Missão Corpo",   xp:30,icon:"💪",why:"BDNF pós-exercício melhora foco por 4h."},
+  ]},
+  home:{label:"BASE",icon:"◉",color:"#c8a84b",time:"Ao longo do dia",items:[
+    {id:"dishes", label:"Louça lavada",      xp:10,icon:"🍽",why:"Ambiente limpo = carga cognitiva reduzida (Saxbe & Repetti)."},
+    {id:"floor",  label:"Chão limpo",        xp:8, icon:"🧹",why:"Desordem visual eleva cortisol passivamente."},
+    {id:"market", label:"Mercado/marmita",   xp:20,icon:"🛒",why:"Preparo alimentar = decisão proativa sobre energia."},
+    {id:"clothes",label:"Roupas organizadas",xp:8, icon:"👕",why:"Reduz decision fatigue na manhã seguinte."},
+  ]},
+  night:{label:"NOITE",icon:"◑",color:"#8b6fff",time:"21h–00h",items:[
+    {id:"dishes2",label:"Louça antes de dormir",xp:12,icon:"🌙",why:"Ambiente resolvido = sono de qualidade."},
+    {id:"plan",   label:"Planejou amanhã 5min", xp:10,icon:"📋",why:"Zeigarnik: tarefas não planejadas ocupam RAM mental."},
+    {id:"screen", label:"Tela off 30min antes", xp:15,icon:"📴",why:"Melatonina. Luz azul atrasa sono 90min."},
+    {id:"sleep",  label:"Dormiu no horário",    xp:10,icon:"😴",why:"Recuperação neural completa."},
+  ]},
+};
+const ALL_ITEMS = Object.values(RITUALS).flatMap(r=>r.items);
+const MAX_XP = ALL_ITEMS.reduce((s,i)=>s+i.xp,0);
+
+const PROJ_STATUS = {
+  active:   {label:"ATIVO",     color:"#c8a84b"},
+  paused:   {label:"PAUSADO",   color:"#ff8c42"},
+  done:     {label:"CONCLUÍDO", color:"#00ff88"},
+  abandoned:{label:"ABANDONADO",color:"#ff3355"},
+};
+
+// ═══════════════════════════════════════════════════════════
+//  STORAGE
+// ═══════════════════════════════════════════════════════════
+const defaultState = () => ({
+  name:"GUERREIRO",
+  streak:0,record:0,stakesBox:0,dailyStake:50,graceMonth:null,
+  history:[],ritualDate:null,
+  missions:{money:"",mind:"",body:""},
+  missionImpl:{money:"",mind:"",body:""},
+  checked:{},hourLogs:{},
+  transactions:[],
+  monthlyGoals:{salao:5000,motoboy:3000,delivery:2000},
+  // Caixa atual por negócio — saldo real em mãos
+  cashbox:{
+    salao:{balance:0,history:[]},   // {id,date,type,amount,desc}
+    motoboy:{balance:0,history:[]},
+    delivery:{balance:0,history:[]},
+  },
+  projects:[],
+  chatHistory:[],
+});
+
+const load = ()=>{ try{return{...defaultState(),...JSON.parse(localStorage.getItem(STORE)||"{}")}}catch{return defaultState()} };
+const persist = s => { try{localStorage.setItem(STORE,JSON.stringify(s))}catch{} };
+
+// ═══════════════════════════════════════════════════════════
+//  FINANCE HELPERS
+// ═══════════════════════════════════════════════════════════
+const bizIncome  = (tx,biz)=>(tx||[]).filter(t=>t.type==="in" &&t.business===biz&&monthOf(t.date)).reduce((s,t)=>s+t.amount,0);
+const bizExpense = (tx,biz)=>(tx||[]).filter(t=>t.type==="out"&&t.business===biz&&monthOf(t.date)).reduce((s,t)=>s+t.amount,0);
+const totalIncome  = tx=>(tx||[]).filter(t=>t.type==="in" &&monthOf(t.date)).reduce((s,t)=>s+t.amount,0);
+const totalExpense = tx=>(tx||[]).filter(t=>t.type==="out"&&monthOf(t.date)).reduce((s,t)=>s+t.amount,0);
+
+function buildAIContext(st){
+  const inc=totalIncome(st.transactions),exp=totalExpense(st.transactions);
+  const bizLines=Object.entries(BUSINESSES).map(([k,v])=>`  ${v.label}: receita ${fmtBRL(bizIncome(st.transactions,k))} / meta ${fmtBRL(st.monthlyGoals[k]||0)} / gasto ${fmtBRL(bizExpense(st.transactions,k))}`).join("\n");
+  const projs=(st.projects||[]).map(p=>`  [${PROJ_STATUS[p.status]?.label}] ${p.name} (${BUSINESSES[p.business]?.label||p.business}) — ${(p.actions||[]).filter(a=>!a.done).length} ações pendentes — ${p.restarts||0} recomeços`).join("\n")||"  Nenhum";
+  const totalRestarts=(st.projects||[]).reduce((s,p)=>s+(p.restarts||0),0);
+  return `PERFIL: ${st.name} — autônomo, 3 negócios: Salão feminino (progressiva), Motoboy, Delivery madrugada
+PADRÃO COMPORTAMENTAL: alta energia quando motivado, procrastinação severa, muitos recomeços (${totalRestarts} total), ideias que ficam no papel
+
+FINANÇAS ESTE MÊS:
+  Receita total: ${fmtBRL(inc)} | Gastos: ${fmtBRL(exp)} | Saldo: ${fmtBRL(inc-exp)}
+${bizLines}
+
+PROJETOS (${(st.projects||[]).length} total):
+${projs}
+
+DISCIPLINA: streak ${st.streak} dias | caixa de falha ${fmtBRL(st.stakesBox||0)}`;
+}
+
+// ═══════════════════════════════════════════════════════════
+//  DESIGN TOKENS & BASE COMPONENTS
+// ═══════════════════════════════════════════════════════════
+const C = { bg:"#080808", surface:"#0f0f0f", card:"#141414", border:"#1e1e1e", border2:"#262626", text:"#e0e0e0", muted:"#888", dim:"#444", ghost:"#222", gold:"#c8a84b", red:"#ff3355", green:"#00ff88", blue:"#5b8fff", orange:"#ff8c42" };
+
+const css = `
+  @import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=IBM+Plex+Mono:ital,wght@0,400;0,700;1,400&display=swap');
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{background:${C.bg};color:${C.text};}
+  input,textarea{font-family:'IBM Plex Mono',monospace!important;color:${C.text};}
+  input::placeholder,textarea::placeholder{color:${C.ghost};}
+  @keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+  @keyframes fadeIn{from{opacity:0}to{opacity:1}}
+  @keyframes slideIn{from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:translateX(0)}}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.45}}
+  @keyframes blink{0%,80%,100%{opacity:0}40%{opacity:1}}
+  @keyframes scan{0%{top:-4%}100%{top:104%}}
+  @keyframes hb{0%,100%{transform:scale(1)}14%{transform:scale(1.06)}28%{transform:scale(1)}42%{transform:scale(1.04)}}
+  @keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+  ::-webkit-scrollbar{width:2px;background:transparent}
+  ::-webkit-scrollbar-thumb{background:${C.border};border-radius:2px}
+`;
+
+const Noise = ()=><div style={{position:"absolute",inset:0,opacity:.018,backgroundImage:`url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")`,pointerEvents:"none",zIndex:0}}/>;
+
+const Bar = ({v,max,color,h=4})=>{
+  const pct=Math.min(((v||0)/Math.max(max||1,1))*100,100);
+  const over=(v||0)>(max||0)&&(max||0)>0;
+  return <div style={{height:h,background:C.border,borderRadius:2,overflow:"hidden"}}><div style={{height:"100%",width:`${pct}%`,background:over?C.red:`linear-gradient(90deg,${color}77,${color})`,boxShadow:`0 0 6px ${over?C.red+"55":color+"44"}`,borderRadius:2,transition:"width .5s cubic-bezier(.4,0,.2,1)"}}/></div>;
+};
+
+const Card = ({children,accent,pad,style})=><div style={{background:C.card,border:`1px solid ${accent?accent+"28":C.border}`,borderRadius:12,padding:pad??16,...style}}>{children}</div>;
+const Label = ({c,mb,mt,children,style})=><div style={{fontSize:8,color:c||C.dim,fontFamily:"monospace",letterSpacing:3,fontWeight:700,marginBottom:mb,marginTop:mt,...style}}>{children}</div>;
+const Big = ({children,size,color,style})=><div style={{fontFamily:"'Bebas Neue',sans-serif",fontSize:size||28,color:color||C.text,lineHeight:1,...style}}>{children}</div>;
+const Mono = ({children,size,color,style})=><div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:size||12,color:color||C.muted,lineHeight:1.5,...style}}>{children}</div>;
+const Inp = ({value,onChange,placeholder,onKeyDown,autoFocus,style,onBlur,type})=>(
+  <input value={value} onChange={onChange} placeholder={placeholder} onKeyDown={onKeyDown} autoFocus={autoFocus} onBlur={onBlur} type={type||"text"}
+    style={{width:"100%",background:C.surface,border:`1px solid ${C.border2}`,borderRadius:8,padding:"10px 12px",fontSize:13,outline:"none",transition:"border-color .15s",...style}}
+    onFocus={e=>e.target.style.borderColor=C.gold} />
+);
+const Btn = ({children,onClick,color,ghost,small,full,disabled,style})=>(
+  <button onClick={onClick} disabled={disabled} style={{display:"flex",alignItems:"center",justifyContent:"center",gap:6,padding:small?"7px 12px":"11px 18px",width:full?"100%":undefined,background:ghost?"transparent":disabled?"#1a1a1a":(color||C.gold),border:ghost?`1px solid ${color||C.border2}`:"none",borderRadius:8,color:ghost?(color||C.muted):disabled?"#333":"#000",fontFamily:"monospace",fontSize:small?9:11,fontWeight:700,letterSpacing:2,cursor:disabled?"not-allowed":"pointer",transition:"all .15s",opacity:disabled?.5:1,...style}}>{children}</button>
+);
+
+// ═══════════════════════════════════════════════════════════
+//  MODAL WRAPPER
+// ═══════════════════════════════════════════════════════════
+function Modal({children,onClose,title}){
+  return(
+    <div style={{position:"fixed",inset:0,zIndex:600,background:"rgba(0,0,0,.85)",display:"flex",alignItems:"flex-end",justifyContent:"center",animation:"fadeIn .2s ease"}} onClick={onClose}>
+      <div style={{width:"100%",maxWidth:440,background:C.surface,borderRadius:"16px 16px 0 0",border:`1px solid ${C.border}`,borderBottom:"none",maxHeight:"90vh",overflow:"hidden",display:"flex",flexDirection:"column",animation:"fadeUp .25s ease"}} onClick={e=>e.stopPropagation()}>
+        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"16px 18px",borderBottom:`1px solid ${C.border}`,flexShrink:0}}>
+          <Label c={C.gold} style={{fontSize:9,letterSpacing:3}}>{title}</Label>
+          <button onClick={onClose} style={{background:"none",border:"none",color:C.dim,cursor:"pointer",fontSize:18,lineHeight:1}}>×</button>
+        </div>
+        <div style={{overflowY:"auto",flex:1,padding:"16px 18px 24px"}}>{children}</div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+//  ONBOARDING / RITUAL
+// ═══════════════════════════════════════════════════════════
+function Onboarding({state,onComplete}){
+  const [step,setStep]=useState(0);
+  const [name,setName]=useState(state.name||"GUERREIRO");
+  const [ms,setMs]=useState(state.missions||{money:"",mind:"",body:""});
+  const [im,setIm]=useState(state.missionImpl||{money:"",mind:"",body:""});
+  const META={money:{icon:"💰",label:"DINHEIRO",color:C.gold},mind:{icon:"🧠",label:"MENTE",color:C.blue},body:{icon:"💪",label:"CORPO",color:"#ff5f5f"}};
+  const ok=step===0?name.trim():step===1?["money","mind","body"].every(k=>ms[k].trim()):true;
+  return(
+    <div style={{position:"fixed",inset:0,zIndex:800,background:"#060606",display:"flex",flexDirection:"column",fontFamily:"monospace",overflowY:"auto"}}>
+      <Noise/>
+      <div style={{position:"relative",zIndex:1,flex:1,display:"flex",flexDirection:"column",maxWidth:440,margin:"0 auto",width:"100%"}}>
+        <div style={{display:"flex",padding:"24px 24px 0",gap:4}}>{[0,1,2].map(i=><div key={i} style={{flex:1,height:2,background:i<=step?C.gold:C.border,transition:"background .3s",borderRadius:2}}/>)}</div>
+        <div style={{flex:1,padding:"32px 24px 0",display:"flex",flexDirection:"column",gap:20}}>
+          {step===0&&<div style={{animation:"slideIn .3s ease"}}>
+            <Label c={C.gold} mb={20} style={{fontSize:9}}>IDENTIDADE</Label>
+            <Big size={24} style={{marginBottom:8,lineHeight:1.3}}>Quem és tu hoje?</Big>
+            <Mono color={C.dim} style={{lineHeight:1.9,marginBottom:28}}>Três negócios. Mil ideias.<br/>Mas <em style={{color:C.muted}}>quem</em> executa tudo isso?</Mono>
+            <Label mb={8}>EU SOU</Label>
+            <Inp value={name} onChange={e=>setName(e.target.value.toUpperCase())} placeholder="GUERREIRO" autoFocus style={{fontSize:20,color:C.gold,fontWeight:700,letterSpacing:3,padding:"14px 16px"}}/>
+          </div>}
+          {step===1&&<div style={{animation:"slideIn .3s ease",display:"flex",flexDirection:"column",gap:18}}>
+            <Label c={C.gold} style={{fontSize:9}}>3 MISSÕES DO DIA</Label>
+            <Mono color={C.dim} style={{lineHeight:1.9}}>O quê + <span style={{color:C.muted}}>quando + onde</span><br/><span style={{fontSize:10,color:C.ghost}}>Isso aumenta 40-60% a execução real (Gollwitzer)</span></Mono>
+            {["money","mind","body"].map(k=>{const m=META[k];return(
+              <div key={k}>
+                <Label c={m.color} mb={8}>{m.icon} {m.label}</Label>
+                <Inp value={ms[k]} onChange={e=>setMs(p=>({...p,[k]:e.target.value}))} placeholder="O que vais fazer..." style={{marginBottom:6}}/>
+                <Inp value={im[k]} onChange={e=>setIm(p=>({...p,[k]:e.target.value}))} placeholder="Quando às [hora] em [lugar]..." style={{fontStyle:"italic",color:C.dim,fontSize:11}}/>
+              </div>
+            );})}
+          </div>}
+          {step===2&&<div style={{animation:"slideIn .3s ease"}}>
+            <Label c={C.gold} mb={20} style={{fontSize:9}}>JURAMENTO DIÁRIO</Label>
+            <div style={{background:C.card,border:`1px solid ${C.gold}20`,borderRadius:12,padding:"22px 20px",lineHeight:2.2,fontSize:13,color:C.dim}}>
+              <Big size={18} style={{marginBottom:14,lineHeight:1.4}}>Eu sou <span style={{color:C.gold}}>{name}</span>.</Big>
+              <div>Três negócios. Uma direção.</div>
+              <div>Hoje não procrastino. Executo.</div>
+              <div>Cada ideia vira ação física.</div>
+              <div style={{marginTop:16,paddingTop:16,borderTop:`1px solid ${C.border}`,fontSize:11,color:C.ghost,display:"flex",flexDirection:"column",gap:4}}>
+                {["money","mind","body"].map(k=><div key={k}><span style={{color:META[k].color+"88"}}>{META[k].icon}</span> {ms[k]}</div>)}
+              </div>
+            </div>
+          </div>}
+        </div>
+        <div style={{padding:"24px"}}>
+          <Btn full onClick={()=>step<2?setStep(s=>s+1):onComplete({name,missions:ms,missionImpl:im})} disabled={!ok} color={C.gold}>
+            {step<2?"CONTINUAR →":"ACEITO. EXECUTAR."}
+          </Btn>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+//  FOCUS LOCK
+// ═══════════════════════════════════════════════════════════
+function FocusLock({item,onDone,onSkip}){
+  const [sec,setSec]=useState(0);
+  useEffect(()=>{const iv=setInterval(()=>setSec(s=>s+1),1000);return()=>clearInterval(iv);},[]);
+  const mm=String(Math.floor(sec/60)).padStart(2,"0");
+  const ss=String(sec%60).padStart(2,"0");
+  return(
+    <div style={{position:"fixed",inset:0,zIndex:700,background:"rgba(0,0,0,.97)",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:28}}>
+      <Label c={C.gold} mb={24} style={{letterSpacing:6,fontSize:9}}>MODO FOCO</Label>
+      <div style={{background:C.card,border:`1px solid ${C.gold}30`,borderRadius:16,padding:"28px 24px",width:"100%",maxWidth:340,textAlign:"center",marginBottom:28}}>
+        <div style={{fontSize:44,marginBottom:14}}>{item.icon||"⚡"}</div>
+        <Big size={17} style={{lineHeight:1.5,marginBottom:10}}>{item.label}</Big>
+        {item.trigger&&<Mono color={C.ghost} size={11} style={{fontStyle:"italic",marginTop:8,lineHeight:1.7,borderLeft:`2px solid ${C.gold}33`,paddingLeft:12,textAlign:"left"}}>"{item.trigger}"</Mono>}
+      </div>
+      <Big size={52} color={C.gold} style={{letterSpacing:4,marginBottom:32}}>{mm}:{ss}</Big>
+      <div style={{display:"flex",gap:10,width:"100%",maxWidth:340}}>
+        <Btn ghost onClick={onSkip} style={{flex:1}}>DEPOIS</Btn>
+        <Btn onClick={onDone} color={C.gold} style={{flex:2,boxShadow:`0 0 24px ${C.gold}44`}}>✓ FEITO</Btn>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════
+//  RITUAL SECTION
+// ═══════════════════════════════════════════════════════════
+function RitualItem({item,color,checked,onToggle}){
+  const [why,setWhy]=useState(false);
+  const done=!!checked;
+  return(
+    <div style={{marginBottom:5}}>
+      <div onClick={onToggle} style={{display:"flex",alignItems:"center",gap:10,background:done?`${color}0c`:C.card,border:`1px solid ${done?color+"44":C.border}`,borderRadius:8,padding:"10px 12px",cursor:"pointer",transition:"all .18s"}}>
+        <div style={{width:22,height:22,borderRadius:"50%",flexShrink:0,border:`2px solid ${done?color:C.border2}`,background:done?color:"transparent",display:"flex",alignItems:"center",justifyContent:"center",transition:"all .18s",boxShadow:done?`0 0 10px ${color}55`:"none"}}>
+          {done&&<span style={{color:"#000",fontWeight:900,fontSize:10}}>✓</span>}
+        </div>
+        <span style={{fontSize:15,flexShrink:0}}>{item.icon}</span>
+        <div style={{flex:1}}>
+          <Mono size={12} color={done?C.text:C.muted}>{item.label}</Mono>
+          {done&&checked&&<Mono size={9} color={color+"99"} style={{marginTop:1}}>{checked}</Mono>}
+        </div>
+        <span style={{fontSize:8,fontFamily:"monospace",color:done?color:C.ghost,background:done?`${color}11`:"transparent",border:`1px solid ${done?color+"33":C.border}`,borderRadius:4,padding:"2px 6px",flexShrink:0}}>+{item.xp}xp</span>
+        <button onClick={e=>{e.stopPropagation();setWhy(w=>!w);}} style={{background:"none",border:"none",cursor:"pointer",color:why?C.muted:C.ghost,fontSize:13,padding:"0 2px",flexShrink:0}}>ⓘ</button>
+      </div>
+      {why&&<div style={{margin:"4px 0 0 44px",background:C.surface,border:`1px solid ${color}20`,borderLeft:`2px solid ${color}44`,borderRadius:6,padding:"8px 12px",animation:"fadeUp .
